@@ -1,136 +1,141 @@
 {
-  "run_id": "baseline_20261116_153417",
-  "started_at": "2026-11-16T15:34:17.184956+00:00",
-  "deadline_at": "2026-11-17T15:34:17.184956+00:00",
-  "now": "2026-11-17T01:35:14.300025+00:00",
-  "elapsed_hours": 10.02,
-  "remaining_hours": 13.98,
+  "run_id": "baseline_20261126_112211",
+  "started_at": "2026-11-26T11:22:11.681931+00:00",
+  "deadline_at": "2026-11-27T11:22:11.681931+00:00",
+  "now": "2026-11-26T16:52:28.857563+00:00",
+  "elapsed_hours": 5.5,
+  "remaining_hours": 18.5,
   "target_minimum": 5000,
-  "target_reached_at": "2026-11-16T15:34:22.152968+00:00",
-  "total_unique_valid": 62428,
-  "facebook_top_level": 20017,
-  "facebook_replies": 16630,
-  "youtube_top_level": 16201,
-  "youtube_replies": 9580,
-  "facebook_accepted": 1123,
-  "facebook_rejected": 2740,
-  "youtube_accepted": 4294,
-  "youtube_rejected": 24525,
-  "facebook_status": "auth_required",
-  "youtube_status": "quota_wait",
+  "target_reached_at": "2026-11-26T11:22:28.125170+00:00",
+  "total_unique_valid": 103392,
+  "facebook_top_level": 39470,
+  "facebook_replies": 32212,
+  "youtube_top_level": 19936,
+  "youtube_replies": 11774,
+  "facebook_accepted": 2230,
+  "facebook_rejected": 5293,
+  "youtube_accepted": 5686,
+  "youtube_rejected": 285957,
+  "facebook_status": "running",
+  "youtube_status": "queue_empty",
   "coverage_by_year": [
     {
       "year": 2021,
       "platform": "facebook",
-      "accepted_posts": 148,
-      "top_level": 2426,
-      "replies": 2286,
-      "comments": 4712
+      "accepted_posts": 299,
+      "top_level": 3523,
+      "replies": 3294,
+      "comments": 6817
     },
     {
       "year": 2021,
       "platform": "youtube",
-      "accepted_posts": 307,
-      "top_level": 3131,
-      "replies": 1808,
-      "comments": 4939
+      "accepted_posts": 337,
+      "top_level": 3796,
+      "replies": 2127,
+      "comments": 5923
     },
     {
       "year": 2022,
       "platform": "facebook",
-      "accepted_posts": 132,
-      "top_level": 4471,
-      "replies": 4008,
-      "comments": 8479
+      "accepted_posts": 359,
+      "top_level": 8238,
+      "replies": 7312,
+      "comments": 15550
     },
     {
       "year": 2022,
       "platform": "youtube",
-      "accepted_posts": 491,
-      "top_level": 2343,
-      "replies": 1007,
-      "comments": 3350
+      "accepted_posts": 596,
+      "top_level": 2453,
+      "replies": 1068,
+      "comments": 3521
     },
     {
       "year": 2023,
       "platform": "facebook",
-      "accepted_posts": 159,
-      "top_level": 2766,
-      "replies": 2395,
-      "comments": 5161
+      "accepted_posts": 434,
+      "top_level": 7799,
+      "replies": 5671,
+      "comments": 13470
     },
     {
       "year": 2023,
       "platform": "youtube",
-      "accepted_posts": 584,
-      "top_level": 2421,
-      "replies": 1123,
-      "comments": 3544
+      "accepted_posts": 804,
+      "top_level": 2485,
+      "replies": 1158,
+      "comments": 3643
     },
     {
       "year": 2024,
       "platform": "facebook",
-      "accepted_posts": 268,
-      "top_level": 4826,
-      "replies": 3748,
-      "comments": 8574
+      "accepted_posts": 456,
+      "top_level": 8256,
+      "replies": 6861,
+      "comments": 15117
     },
     {
       "year": 2024,
       "platform": "youtube",
-      "accepted_posts": 882,
-      "top_level": 2682,
-      "replies": 1950,
-      "comments": 4632
+      "accepted_posts": 1094,
+      "top_level": 3227,
+      "replies": 2298,
+      "comments": 5525
     },
     {
       "year": 2025,
       "platform": "facebook",
-      "accepted_posts": 98,
-      "top_level": 2308,
-      "replies": 1937,
-      "comments": 4245
+      "accepted_posts": 255,
+      "top_level": 6767,
+      "replies": 5558,
+      "comments": 12325
     },
     {
       "year": 2025,
       "platform": "youtube",
-      "accepted_posts": 1119,
-      "top_level": 3532,
-      "replies": 2101,
-      "comments": 5633
+      "accepted_posts": 1398,
+      "top_level": 4392,
+      "replies": 2570,
+      "comments": 6962
     },
     {
       "year": 2026,
       "platform": "facebook",
-      "accepted_posts": 318,
-      "top_level": 3220,
-      "replies": 2256,
-      "comments": 5476
+      "accepted_posts": 427,
+      "top_level": 4887,
+      "replies": 3516,
+      "comments": 8403
     },
     {
       "year": 2026,
       "platform": "youtube",
-      "accepted_posts": 911,
-      "top_level": 2092,
-      "replies": 1591,
-      "comments": 3683
+      "accepted_posts": 1457,
+      "top_level": 3583,
+      "replies": 2553,
+      "comments": 6136
     }
   ],
   "discovery_by_status": [
     {
       "platform": "facebook",
       "status": "done",
-      "total": 2438
+      "total": 2544
     },
     {
       "platform": "facebook",
       "status": "failed",
-      "total": 11
+      "total": 26
     },
     {
       "platform": "facebook",
       "status": "pending",
-      "total": 625
+      "total": 700
+    },
+    {
+      "platform": "facebook",
+      "status": "running",
+      "total": 4
     },
     {
       "platform": "facebook",
@@ -140,17 +145,12 @@
     {
       "platform": "youtube",
       "status": "done",
-      "total": 3059
+      "total": 4984
     },
     {
       "platform": "youtube",
       "status": "failed",
-      "total": 34
-    },
-    {
-      "platform": "youtube",
-      "status": "pending",
-      "total": 613
+      "total": 2
     },
     {
       "platform": "youtube",
