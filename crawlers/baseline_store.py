@@ -453,6 +453,12 @@ class BaselineStore:
                     [rec.get(k) for k in cols],
                 )
                 added += cur.rowcount
+                if rec.get("author_key"):  # backfill tác giả cho comment đã lưu thiếu author_key (crawl lại).
+                    c.execute(
+                        "UPDATE comments SET author_key=? WHERE platform=? AND comment_id=? "
+                        "AND (author_key IS NULL OR author_key='')",
+                        (rec["author_key"], rec["platform"], rec["comment_id"]),
+                    )
         return added
 
     def comment_count(self, platform=None):

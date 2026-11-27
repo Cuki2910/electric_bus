@@ -256,7 +256,7 @@ def run_once(store, run, deadline_check, batch_id, max_comments=None, allow_revi
                 store.defer_task(task["id"], delay=0)
                 return {"status": "deadline"}
             identity = fb.canonical_post_identity(post_url)
-            if identity in seen:
+            if identity in seen and not source.get("recrawl"):
                 continue
             try:
                 stale_auth = _recycle_if_old()

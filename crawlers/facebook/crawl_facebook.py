@@ -297,13 +297,17 @@ _CAPTURE_COMMENTS_JS = r"""
     }
 
     const authorOf = block => {
-        let label = block.getAttribute('aria-label') || '';
-        if (!/Bình luận dưới tên|Comment by/i.test(label)) {
-            const nested = block.querySelector('[aria-label*="Bình luận dưới tên"], [aria-label*="Comment by"]');
-            label = nested ? (nested.getAttribute('aria-label') || '') : '';
+        // Nhãn: "Bình luận dưới tên X vào 1 tuần trước" hoặc
+        // "Phản hồi bình luận của P dưới tên X vào 1 tuần trước" (reply); bỏ đuôi thời gian.
+        const rx = /(?:Bình luận|Phản hồi bình luận của .+?)?\s*dưới tên\s+(.+?)(?:\s+vào\s+[^]*)?$|^(.+?)\s+đáp lại phản hồi của\s+.+$|Comment by\s+(.+?)(?:\s+(?:\d+\s+\w+\s+ago|about\s.+|yesterday|just now))?$/i;
+        const own = el => (el && el.getAttribute('aria-label')) || '';
+        let label = own(block);
+        if (!rx.test(label)) {
+            label = own(block.querySelector('[aria-label*="dưới tên"], [aria-label*="Comment by"]'));
+            if (!rx.test(label)) label = own(block);
         }
-        const m = label.match(/(?:Bình luận dưới tên|Comment by)\s+(.+)$/i);
-        return m ? m[1].trim() : '';
+        const m = label.match(rx);
+        return m ? (m[1] || m[2] || m[3] || '').trim() : '';
     };
 
     blocks.forEach(block => {
@@ -498,13 +502,17 @@ _CAPTURE_REEL_COMMENTS_JS = r"""
     const scope = window.__commentScope;
     if (!scope) return;
     const authorOf = block => {
-        let label = block.getAttribute('aria-label') || '';
-        if (!/Bình luận dưới tên|Comment by/i.test(label)) {
-            const nested = block.querySelector('[aria-label*="Bình luận dưới tên"], [aria-label*="Comment by"]');
-            label = nested ? (nested.getAttribute('aria-label') || '') : '';
+        // Nhãn: "Bình luận dưới tên X vào 1 tuần trước" hoặc
+        // "Phản hồi bình luận của P dưới tên X vào 1 tuần trước" (reply); bỏ đuôi thời gian.
+        const rx = /(?:Bình luận|Phản hồi bình luận của .+?)?\s*dưới tên\s+(.+?)(?:\s+vào\s+[^]*)?$|^(.+?)\s+đáp lại phản hồi của\s+.+$|Comment by\s+(.+?)(?:\s+(?:\d+\s+\w+\s+ago|about\s.+|yesterday|just now))?$/i;
+        const own = el => (el && el.getAttribute('aria-label')) || '';
+        let label = own(block);
+        if (!rx.test(label)) {
+            label = own(block.querySelector('[aria-label*="dưới tên"], [aria-label*="Comment by"]'));
+            if (!rx.test(label)) label = own(block);
         }
-        const m = label.match(/(?:Bình luận dưới tên|Comment by)\s+(.+)$/i);
-        return m ? m[1].trim() : '';
+        const m = label.match(rx);
+        return m ? (m[1] || m[2] || m[3] || '').trim() : '';
     };
     [...scope.querySelectorAll('div[role="article"]')].forEach(block => {
         if (block.querySelector('h1,h2')) return;
@@ -1130,6 +1138,9 @@ def _parse_absolute_post_time(raw):
             candidate = re.sub(r"(tháng\s+\d{1,2}),?", r"\1,", candidate, count=1)
         try:
             parsed = datetime.strptime(candidate, fmt) if fmt else datetime.fromisoformat(candidate)
+            # Chuẩn hóa về +07:00: ISO-Z là UTC thật, tooltip không offset là giờ VN.
+            tz = ZoneInfo("Asia/Ho_Chi_Minh")
+            parsed = parsed.replace(tzinfo=tz) if parsed.tzinfo is None else parsed.astimezone(tz)
             return parsed.isoformat()
         except ValueError:
             continue

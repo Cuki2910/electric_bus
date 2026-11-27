@@ -157,7 +157,7 @@ class FacebookCrawlerTests(unittest.TestCase):
             self.assertIn("const commentId = replyId || topId", script)
             self.assertIn("permalinkLink.getAttribute('aria-label')", script)
             self.assertIn(".filter(belongsToBlock)", script)
-            self.assertIn("block.getAttribute('aria-label')", script)
+            self.assertIn("own(block)", script)
         self.assertIn("B\\u00ecnh lu\\u1eadn d\\u01b0\\u1edbi t\\u00ean", fb._CAPTURE_COMMENTS_JS)
         post_expand_source = inspect.getsource(fb._scroll_and_expand_page)
         for script in (post_expand_source, fb._EXPAND_REEL_COMMENTS_JS):
@@ -175,7 +175,7 @@ class FacebookCrawlerTests(unittest.TestCase):
         metadata = fb._metadata_from_response(response, "https://www.facebook.com/reel/123")
         self.assertEqual(metadata["post_context"], "Xe buýt điện Hà Nội, xe buýt chậm")
         self.assertTrue(metadata["metadata_resolved"])
-        self.assertEqual(metadata["post_published_at"], "2026-07-01T10:30:00+00:00")
+        self.assertEqual(metadata["post_published_at"], "2026-07-01T17:30:00+07:00")
 
     def test_post_metadata_keeps_title_and_captured_article_body(self):
         response = _FakeResponse({"resolved": True, "title": "Xe buýt điện Hà Nội", "body": "Xe buýt bị chậm", "published_at_raw": "2 giờ"})
@@ -238,14 +238,14 @@ class FacebookCrawlerTests(unittest.TestCase):
 
     def test_absolute_post_time_is_extracted_from_tooltip_text(self):
         raw = "Đã chia sẻ: 25/07/2026 14:30"
-        self.assertEqual(fb._parse_absolute_post_time(raw), "2026-07-25T14:30:00")
+        self.assertEqual(fb._parse_absolute_post_time(raw), "2026-07-25T14:30:00+07:00")
         response = _FakeResponse({
             "resolved": True, "title": "Xe buýt điện Hà Nội", "body": "xe buýt chậm",
             "published_at_candidates": ["2 giờ", raw],
         })
         metadata = fb._metadata_from_response(response, "https://www.facebook.com/example/posts/123")
         self.assertEqual(metadata["post_published_at_raw"], raw)
-        self.assertEqual(metadata["post_published_at"], "2026-07-25T14:30:00")
+        self.assertEqual(metadata["post_published_at"], "2026-07-25T14:30:00+07:00")
         self.assertIn("[role=\"tooltip\"]", fb._CAPTURE_POST_METADATA_JS)
         self.assertIn("data-tooltip-content", fb._CAPTURE_POST_METADATA_JS)
 
@@ -262,7 +262,7 @@ class FacebookCrawlerTests(unittest.TestCase):
         metadata = fb._metadata_from_response(response, "https://www.facebook.com/photo?fbid=123")
         self.assertTrue(metadata["metadata_resolved"])
         self.assertEqual(metadata["post_context"], "Xe buýt điện Hà Nội, xe buýt chậm")
-        self.assertEqual(metadata["post_published_at"], "2026-09-18T05:13:34+00:00")
+        self.assertEqual(metadata["post_published_at"], "2026-09-18T12:13:34+07:00")
         self.assertIn('"creation_time":', fb._CAPTURE_POST_METADATA_JS)
 
     def test_reject_and_unresolved_metadata_never_fetch_comments(self):
@@ -1212,8 +1212,25 @@ class FacebookCrawlerTests(unittest.TestCase):
                 comments = page.evaluate("Object.values(window.__scrapedComments)")
                 self.assertEqual(len(comments), 1)
                 self.assertEqual(comments[0]["comment_id"], "7")
+                self.assertEqual(comments[0]["author_raw"], "Example")
                 self.assertEqual(comments[0]["posted_at_raw"], COMMENT_TIME)
                 self.assertEqual(fb.parse_comment_tooltip(comments[0]["posted_at_raw"]), COMMENT_TIME_ISO)
+
+                page.set_content('<div role="article"><a href="/e/posts/1">P</a><div dir="auto">%s</div>'
+                    '<div role="article" aria-label="Phản hồi bình luận của Lan dưới tên Thuy Dinh vào 1 tuần trước">'
+                    '<div dir="auto">Reply text</div><div id="rt">%s</div>'
+                    '<a href="/e/posts/1?comment_id=1&reply_comment_id=2" aria-describedby="rt">1w</a></div></div>' % (body, COMMENT_TIME))
+                page.evaluate(fb._INIT_COMMENT_CAPTURE_JS, {"targetUrl": "https://www.facebook.com/e/posts/1", "expectedBody": body})
+                page.evaluate(fb._CAPTURE_COMMENTS_JS)
+                reply = page.evaluate("Object.values(window.__scrapedComments)")[0]
+                self.assertEqual((reply["comment_type"], reply["author_raw"]), ("reply", "Thuy Dinh"))
+                page.set_content('<div role="article"><a href="/e/posts/1">P</a><div dir="auto">%s</div>'
+                    '<div role="article" aria-label="Minh Nguyen đáp lại phản hồi của Nam vào 1 năm trước">'
+                    '<div dir="auto">Nested reply</div><div id="rt">%s</div>'
+                    '<a href="/e/posts/1?comment_id=1&reply_comment_id=3" aria-describedby="rt">1y</a></div></div>' % (body, COMMENT_TIME))
+                page.evaluate(fb._INIT_COMMENT_CAPTURE_JS, {"targetUrl": "https://www.facebook.com/e/posts/1", "expectedBody": body})
+                page.evaluate(fb._CAPTURE_COMMENTS_JS)
+                self.assertEqual(page.evaluate("Object.values(window.__scrapedComments)[0].author_raw"), "Minh Nguyen")
 
                 page.goto("https://www.facebook.com/photo?fbid=42")
                 page.set_content(''.join(f'''<div role="article"><a href="#">Menu</a>
