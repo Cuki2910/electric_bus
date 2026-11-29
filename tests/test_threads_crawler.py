@@ -1,3 +1,5 @@
+import json
+import os
 import unittest
 
 from crawlers.threads import crawl_threads, discover_threads
@@ -259,6 +261,32 @@ class VisitedGuardTests(unittest.TestCase):
             start_depth=1, max_depth=5, max_rounds=5, stale_rounds=2, visited=visited,
         )
         self.assertIn("r1", visited)
+
+
+class ResumeStateTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.out = os.path.join(self.tmp.name, "threads_electric_bus_20261128_2200.jsonl")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_progress_path_sits_beside_jsonl(self):
+        self.assertEqual(crawl_threads.progress_path_for(self.out), self.out[:-6] + ".progress")
+
+    def test_missing_files_mean_nothing_done(self):
+        self.assertEqual(crawl_threads.load_resume_state(self.out), (set(), set()))
+
+    def test_progress_and_records_both_mark_done(self):
+        with open(crawl_threads.progress_path_for(self.out), "w", encoding="utf-8") as f:
+            f.write("https://www.threads.com/@a/post/P1?xmt=abc\n")
+        with open(self.out, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"id": "r1", "source_url": "https://www.threads.com/@b/post/P2"}) + "\n")
+            f.write('{"id": "r2", "source_u')  # line cut off by a hard kill
+        done, ids = crawl_threads.load_resume_state(self.out)
+        self.assertEqual(done, {"https://www.threads.com/@a/post/P1", "https://www.threads.com/@b/post/P2"})
+        self.assertEqual(ids, {"r1"})
 
 
 if __name__ == "__main__":

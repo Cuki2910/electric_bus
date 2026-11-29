@@ -99,3 +99,56 @@ def _dedup_preserve_order(terms):
 KEYWORDS = tuple(_dedup_preserve_order(
     _BASE_TERMS + _EXPANDED_QUERIES + _SATISFACTION_QUERIES + _CITY_QUERIES
 ))
+
+
+# TikTok-only extra queries aimed at older (2021-2025) videos: TikTok search has no
+# date filter, so these name things that only existed or happened at a given time.
+# Kept out of KEYWORDS so Threads/News discovery (and their resume files) are unchanged.
+_HISTORY_QUERIES = (
+    # Launch era 2021-2022 (Hanoi VinBus Dec 2021, HCMC route D4 Mar 2022)
+    "VinBus lăn bánh",
+    "VinBus ngày đầu",
+    "xe buýt điện đầu tiên Việt Nam",
+    "tuyến xe buýt điện đầu tiên Hà Nội",
+    "khai trương tuyến xe buýt điện",
+    "xe buýt không khói",
+    "xe buýt điện thông minh VinBus",
+    "VinBus miễn phí",
+    "VinBus Ocean Park",
+    "VinBus Smart City",
+    "VinBus Times City",
+    "tuyến buýt điện đầu tiên TPHCM",
+    "xe buýt điện Vinhomes Grand Park",
+    "VinBus Phú Quốc",
+    # Route codes (Hanoi VinBus E-routes; HCMC D4)
+    "tuyến E01",
+    "tuyến E02",
+    "tuyến E03",
+    "tuyến E04",
+    "tuyến E05",
+    "tuyến E06",
+    "tuyến E07",
+    "tuyến E08",
+    "tuyến E09",
+    "tuyến E10",
+    "tuyến E11",
+    "tuyến D4 VinBus",
+    # Vehicle models
+    "VinFast Green Bus 8",
+    "VinFast EB8",
+    "VinFast EB12",
+    "Kim Long B60 EV",
+    "Kim Long B30 EV",
+    # Later operators and cities (2023-2025)
+    "xe buýt điện Kim Long",
+    "xe buýt điện Phương Trang",
+    "buýt điện Futa",
+    "xe buýt điện Hà Lan",
+    "xe buýt điện Transerco",
+    "xe buýt điện Nha Trang",
+    "xe buýt điện Đà Nẵng",
+    "xe buýt điện Thái Nguyên",
+    "xe buýt điện Đắk Lắk",
+)
+
+TIKTOK_KEYWORDS = tuple(_dedup_preserve_order(KEYWORDS + _HISTORY_QUERIES))

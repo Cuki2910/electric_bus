@@ -21,7 +21,7 @@ import sys
 import time
 import unicodedata
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
@@ -33,11 +33,18 @@ from crawlers.threads.threads_session import (  # noqa: E402
     BlockedError,
     SessionExpiredError,
     check_block_markers,
+    check_block_or_wait,
     launch_context,
 )
 
 DISCOVERY_ROUNDS = 6
+WINDOW_ROUNDS = 20  # default scroll rounds per query when --window-months is used
 DELAY_BETWEEN_SOURCES = 20
+STALE_ROUNDS = 3  # stop scrolling a query after this many rounds with no new posts
+THREADS_LAUNCH = "2023-07-05"
+# Search URL host: the date filter was verified on threads.com; a threads.net redirect
+# is not relied on to keep the after_date/before_date parameters.
+SEARCH_ROOT = "https://www.threads.com"
 
 OUTPUT_DIR = "data/outputs/threads"
 SOURCES_VERSION = "threads_electric_bus_sources_v1_2026-10"
@@ -74,9 +81,62 @@ SOURCES = _build_sources(KEYWORDS)
 BATCH_PREFIX = "threads_electric_bus_discovery"
 
 CSV_FIELDS = [
-    "post_id", "url", "discovery_query", "source_label", "post_text",
+    "post_id", "url", "discovery_query", "source_label", "search_window", "post_text",
     "hashtags", "posted_at", "reply_count", "gate_verdict", "gate_rule", "keep",
 ]
+
+
+# --------------------------------------------------------------------------
+# Date windows -- Threads' own search filter (?after_date=YYYY-MM-DD&before_date=YYYY-MM-DD)
+# --------------------------------------------------------------------------
+
+
+def _add_months(day, months):
+    month_index = day.month - 1 + months
+    return date(day.year + month_index // 12, month_index % 12 + 1, 1)
+
+
+def month_windows(start, end, months):
+    """Split [start, end] into windows aligned to calendar months.
+
+    The first window runs from ``start`` to the end of the month ``months`` months
+    later minus one (e.g. 2023-07-05 .. 2023-08-31 for months=2); every later window
+    starts on the 1st (2023-09-01 .. 2023-10-31, ...). The last window ends at ``end``.
+    Returns a list of (first_day, last_day) date pairs, both inclusive.
+    """
+    windows = []
+    first = start
+    while first <= end:
+        next_first = _add_months(first.replace(day=1), months)
+        last = min(next_first - timedelta(days=1), end)
+        windows.append((first, last))
+        first = next_first
+    return windows
+
+
+def window_url_params(window):
+    """Threads URL params for an inclusive (first_day, last_day) window.
+
+    Whether Threads treats after_date/before_date as inclusive is not documented, so
+    both bounds are widened by one day; the overlap this can create between
+    neighbouring windows is removed by post_id de-duplication.
+    """
+    first, last = window
+    return {
+        "after_date": (first - timedelta(days=1)).isoformat(),
+        "before_date": (last + timedelta(days=1)).isoformat(),
+    }
+
+
+def window_label(window):
+    return f"{window[0].isoformat()}..{window[1].isoformat()}" if window else ""
+
+
+def search_url(query, window=None):
+    params = {"q": query, "serp_type": "default"}
+    if window:
+        params.update(window_url_params(window))
+    return f"{SEARCH_ROOT}/search?{urllib.parse.urlencode(params)}"
 
 
 # --------------------------------------------------------------------------
@@ -187,24 +247,43 @@ def extract_candidates_from_page(page):
     return cards
 
 
-def discover_source(page, source, since_epoch, until_epoch, max_candidates, rounds=DISCOVERY_ROUNDS):
-    query = source["query"]
-    url = f"{ROOT}/search?q={urllib.parse.quote(query)}&serp_type=default"
+def discover_source(page, source, since_epoch, until_epoch, max_candidates, rounds=DISCOVERY_ROUNDS,
+                    window=None, stale_rounds=STALE_ROUNDS, interactive=False):
+    """Search one query (optionally inside a date window), scroll, return candidates.
 
-    page.goto(url, wait_until="domcontentloaded", timeout=90000)
-    page.wait_for_timeout(4000)
-    check_block_markers(page)
+    Scrolling stops at ``rounds``, at ``max_candidates``, or after ``stale_rounds``
+    rounds in a row that add no new post (0 disables the stale stop).
+    ``interactive`` (headful runs): a CAPTCHA pauses for a human to solve it, then the
+    search page is reloaded and scrolling continues with the posts collected so far.
+    """
+    url = search_url(source["query"], window)
+
+    def _load():
+        page.goto(url, wait_until="domcontentloaded", timeout=90000)
+        page.wait_for_timeout(4000)
+
+    _load()
+    if check_block_or_wait(page, interactive):
+        _load()
 
     candidates = {}
+    seen_ids, stale = set(), 0
     for _round_index in range(rounds):
         page.mouse.wheel(0, 1200)
         page.wait_for_timeout(2000)
-        check_block_markers(page)
+        if check_block_or_wait(page, interactive):
+            _load()
+            continue
         raw_cards = extract_candidates_from_page(page)
         normalized = [c for card in raw_cards if (c := candidate_from_card(card)) is not None]
+        new_ids = {c["post_id"] for c in normalized} - seen_ids
+        seen_ids |= new_ids
         in_window = [c for c in normalized if in_date_window(c["posted_at_epoch"], since_epoch, until_epoch)]
         candidates, _added = dedup_candidates(candidates, in_window)
         if len(candidates) >= max_candidates:
+            break
+        stale = 0 if new_ids else stale + 1
+        if stale_rounds and stale >= stale_rounds:
             break
 
     return list(candidates.values())[:max_candidates]
@@ -220,6 +299,10 @@ def _positive_int(value):
     if ivalue < 0:
         raise argparse.ArgumentTypeError("must be >= 0")
     return ivalue
+
+
+def _parse_day(value):
+    return date.fromisoformat(value)
 
 
 def _parse_date_bound(value):
@@ -248,6 +331,24 @@ def build_arg_parser():
                               "--since 2026-08-01 (no --until = through now).")
     parser.add_argument("--until", type=_parse_date_bound, default=None)
     parser.add_argument("--max-per-keyword", type=_positive_int, default=30)
+    parser.add_argument("--rounds", type=_positive_int, default=None,
+                        help=f"Max scroll rounds per query (default {DISCOVERY_ROUNDS}, or "
+                             f"{WINDOW_ROUNDS} per window with --window-months). Raise it together "
+                             "with --max-per-keyword to look deeper into each query's results.")
+    parser.add_argument("--stale-rounds", type=_positive_int, default=STALE_ROUNDS,
+                        help="Stop scrolling a query after this many rounds with no new post "
+                             "(default %(default)s; 0 = never).")
+    parser.add_argument("--window-months", type=_positive_int, default=0,
+                        help="Search every keyword once per date window of this many months, "
+                             "using Threads' own After/Before date filter. 0 (default) = one "
+                             "search per keyword with no date filter.")
+    parser.add_argument("--window-start", type=_parse_day, default=_parse_day(THREADS_LAUNCH),
+                        help="First day of the first window (default %(default)s, Threads launch).")
+    parser.add_argument("--window-end", type=_parse_day, default=None,
+                        help="Last day of the last window (default: today).")
+    parser.add_argument("--resume", metavar="CSV",
+                        help="Continue an interrupted run: append to this discovery CSV and skip "
+                             "the window/keyword searches its .progress file lists as done.")
     parser.add_argument("--max-candidates", type=_positive_int, default=2000)
     parser.add_argument("--headful", dest="headless", action="store_false", default=None)
     parser.add_argument("--headless", dest="headless", action="store_true")
@@ -267,33 +368,70 @@ def main(argv=None):
         print("[STOP] no sources match the given --source-label/--source-class filters.")
         return
 
-    os.makedirs(args.output_dir, exist_ok=True)
-    headless = bool(args.headless)
-    batch = args.batch_id or f"{BATCH_PREFIX}_{now_hcm().strftime('%Y%m%d_%H%M')}"
-    out_path = os.path.join(args.output_dir, f"{batch}.csv")
+    if args.rounds is None:
+        args.rounds = WINDOW_ROUNDS if args.window_months else DISCOVERY_ROUNDS
+    if args.window_months:
+        window_end = args.window_end or now_hcm().date()
+        windows = month_windows(args.window_start, window_end, args.window_months)
+    else:
+        windows = [None]
+    tasks = [(window, source) for window in windows for source in sources]
 
-    stats = {"discovered": 0, "accept": 0, "reject": 0}
+    headless = bool(args.headless)
+    stats = {"discovered": 0, "accept": 0, "reject": 0, "uncertain": 0}
     seen_posts = set()
+    done = set()
+    if args.resume:
+        out_path = args.resume
+        with open(out_path, encoding="utf-8-sig", newline="") as existing:
+            for row in csv.DictReader(existing):
+                seen_posts.add(row["post_id"])
+        stats["discovered"] = len(seen_posts)
+        progress_path = out_path[:-4] + ".progress" if out_path.endswith(".csv") else out_path + ".progress"
+        if os.path.exists(progress_path):
+            with open(progress_path, encoding="utf-8") as progress:
+                done = {line.strip() for line in progress if line.strip()}
+        print(f"[RESUME] {out_path}: {len(seen_posts)} posts already written, {len(done)} searches done.")
+    else:
+        os.makedirs(args.output_dir, exist_ok=True)
+        batch = args.batch_id or f"{BATCH_PREFIX}_{now_hcm().strftime('%Y%m%d_%H%M')}"
+        out_path = os.path.join(args.output_dir, f"{batch}.csv")
+        progress_path = os.path.join(args.output_dir, f"{batch}.progress")
     stop_reason = "completed"
 
-    with launch_context(headless=headless, user_data_dir=args.user_data_dir) as (page, _context), \
-         open(out_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
-        writer.writeheader()
+    if windows != [None]:
+        print(f"{len(windows)} date windows x {len(sources)} keywords = {len(tasks)} searches "
+              f"({len(done)} already done).")
 
-        for index, source in enumerate(sources):
+    with launch_context(headless=headless, user_data_dir=args.user_data_dir) as (page, _context), \
+         open(out_path, "a" if args.resume else "w", newline="", encoding="utf-8") as f, \
+         open(progress_path, "a", encoding="utf-8") as progress:
+        writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
+        if not args.resume:
+            writer.writeheader()
+
+        searched = 0
+        for window, source in tasks:
+            task_key = f"{window_label(window)}|{source['label']}"
+            if task_key in done:
+                continue
             if stats["discovered"] >= args.max_candidates:
                 print(f"[STOP] --max-candidates {args.max_candidates} reached.")
                 break
-            if index > 0:
+            if searched > 0:
                 print(f"\nWait {DELAY_BETWEEN_SOURCES}s before next source...")
                 time.sleep(DELAY_BETWEEN_SOURCES)
+            searched += 1
 
-            print(f"\n=== Source: {source['label']} (keyword_search: {source['query']!r}) ===")
+            window_note = f", window {window_label(window)}" if window else ""
+            print(f"\n=== Source: {source['label']} (keyword_search: {source['query']!r}{window_note}) ===")
             remaining = args.max_candidates - stats["discovered"]
             effective_max = min(args.max_per_keyword, remaining)
             try:
-                candidates = discover_source(page, source, args.since, args.until, effective_max)
+                candidates = discover_source(page, source, args.since, args.until, effective_max,
+                                             rounds=args.rounds, window=window,
+                                             stale_rounds=args.stale_rounds,
+                                             interactive=not headless)
             except (BlockedError, SessionExpiredError) as exc:
                 print(f"[STOP] {type(exc).__name__}: {exc}")
                 print(f"[STOP] Candidates written before stop: {stats['discovered']}")
@@ -319,6 +457,7 @@ def main(argv=None):
                     "url": candidate["url"],
                     "discovery_query": source.get("query", ""),
                     "source_label": source.get("label", ""),
+                    "search_window": window_label(window),
                     "post_text": candidate["post_text"],
                     "hashtags": " ".join(candidate["hashtags"]),
                     "posted_at": iso_utc_from_epoch(candidate["posted_at_epoch"]),
@@ -328,13 +467,18 @@ def main(argv=None):
                     "keep": keep_prefill(verdict),
                 })
             f.flush()
+            progress.write(task_key + "\n")
+            progress.flush()
             print(f"  {new_this_source} new candidates (accept/reject mix in CSV)")
 
     print("\n=== Discovery summary ===")
     print(f"candidates discovered: {stats['discovered']}")
-    print(f"accept / reject: {stats.get('accept', 0)} / {stats.get('reject', 0)}")
+    print(f"accept / reject / uncertain: {stats.get('accept', 0)} / {stats.get('reject', 0)} / "
+          f"{stats.get('uncertain', 0)}")
     print(f"stop reason: {stop_reason}")
     print(f"Output: {out_path}")
+    if stop_reason != "completed":
+        print(f"Resume with: --resume {out_path} (plus the same window/keyword options)")
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
 from crawlers.common.records import iso_utc_from_epoch, now_hcm  # noqa: E402
-from crawlers.electric_bus.queries import KEYWORDS  # noqa: E402
+from crawlers.electric_bus.queries import TIKTOK_KEYWORDS  # noqa: E402
 from crawlers.topics import is_on_topic_tiktok  # noqa: E402
 from crawlers.tiktok.crawl_tiktok import (  # noqa: E402
     ROOT,
@@ -62,7 +62,7 @@ def _slugify(text):
     return text
 
 
-def _build_sources(keywords):
+def _build_sources(keywords, years=()):
     """Slugified labels can collide for near-duplicate phrasings (e.g.
     "ngập Hà Nội" and "ngập Ha Noi" both fold to "ngap_ha_noi") -- confirmed
     live, one collision across the 100 flood keywords. Disambiguated with a
@@ -70,7 +70,10 @@ def _build_sources(keywords):
     filterable label."""
     seen_labels = {}
     sources = []
-    for query in keywords:
+    # Plain keywords first, then every keyword with each year appended ("xe buýt điện 2021"),
+    # one whole year at a time -- so a run stopped early still has the full plain set.
+    queries = list(keywords) + [f"{keyword} {year}" for year in years for keyword in keywords]
+    for query in queries:
         base_label = f"kw_{_slugify(query)}"
         seen_labels[base_label] = seen_labels.get(base_label, 0) + 1
         label = base_label if seen_labels[base_label] == 1 else f"{base_label}_{seen_labels[base_label]}"
@@ -78,7 +81,8 @@ def _build_sources(keywords):
     return sources
 
 
-SOURCES = _build_sources(KEYWORDS)
+SOURCES = _build_sources(TIKTOK_KEYWORDS)
+STALE_ROUNDS = 3  # stop scrolling a query after this many rounds with no new video
 BATCH_PREFIX = "tiktok_electric_bus_discovery"
 
 CSV_FIELDS = [
@@ -233,7 +237,7 @@ class DiscoveryCollector:
 
 
 def discover_source(page, collector, source, since_epoch, until_epoch, max_candidates,
-                    rounds=DISCOVERY_ROUNDS, interactive=False):
+                    rounds=DISCOVERY_ROUNDS, interactive=False, stale_rounds=0):
     """Navigate to one source's surface, paginate by scrolling, return a
     list of in-window candidate dicts capped at max_candidates.
 
@@ -262,17 +266,24 @@ def discover_source(page, collector, source, since_epoch, until_epoch, max_candi
         _load()
 
     candidates = {}
+    seen_ids, stale = set(), 0
     for _round_index in range(rounds):
         page.mouse.wheel(0, 1200)
         page.wait_for_timeout(2000)
         if check_block_or_wait(page, interactive):
             _load()
             continue
+        new_ids = set()
         for payload in drain():
             items, _has_more, _cursor = parse_page(payload)
+            new_ids |= {c["video_id"] for c in items} - seen_ids
             in_window = [c for c in items if in_date_window(c["create_time"], since_epoch, until_epoch)]
             candidates, _added = dedup_candidates(candidates, in_window)
+        seen_ids |= new_ids
         if len(candidates) >= max_candidates:
+            break
+        stale = 0 if new_ids else stale + 1
+        if stale_rounds and stale >= stale_rounds:
             break
 
     return list(candidates.values())[:max_candidates]
@@ -299,6 +310,21 @@ def _parse_date_bound(value):
     return int(dt.timestamp())
 
 
+def _parse_years(value):
+    """--years 2021-2025 or 2021,2023 -> [2021, ...]."""
+    years = []
+    for part in value.split(","):
+        part = part.strip()
+        if "-" in part:
+            first, last = (int(x) for x in part.split("-", 1))
+            years.extend(range(first, last + 1))
+        elif part:
+            years.append(int(part))
+    if not years:
+        raise argparse.ArgumentTypeError("no years given")
+    return years
+
+
 def _selected_sources(sources, labels, classes):
     if labels:
         labels = set(labels)
@@ -322,6 +348,15 @@ def build_arg_parser():
     parser.add_argument("--rounds", type=_positive_int, default=DISCOVERY_ROUNDS,
                          help="Max scroll rounds per query (default %(default)s). Raise it together "
                               "with --max-per-keyword to look deeper into each query's results.")
+    parser.add_argument("--years", type=_parse_years, default=[],
+                         help="Also search every keyword with each year appended, e.g. --years 2021-2025 "
+                              "adds 'xe buýt điện 2021' ... 'xe buýt điện 2025' (plain keywords run first).")
+    parser.add_argument("--stale-rounds", type=_positive_int, default=STALE_ROUNDS,
+                         help="Stop scrolling a query after this many rounds with no new video "
+                              "(default %(default)s; 0 = never).")
+    parser.add_argument("--resume", metavar="CSV",
+                         help="Continue an interrupted run: append to this discovery CSV and skip the "
+                              "searches its .progress file lists as done (use the same options).")
     parser.add_argument("--headful", dest="headless", action="store_false", default=None)
     parser.add_argument("--headless", dest="headless", action="store_true")
     parser.add_argument("--output-dir", default=OUTPUT_DIR)
@@ -335,41 +370,63 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     gate = is_on_topic_tiktok
-    sources = _selected_sources(SOURCES, args.source_label, args.source_class)
+    all_sources = _build_sources(TIKTOK_KEYWORDS, args.years) if args.years else SOURCES
+    sources = _selected_sources(all_sources, args.source_label, args.source_class)
     if not sources:
         print("[STOP] no sources match the given --source-label/--source-class filters.")
         return
 
-    os.makedirs(args.output_dir, exist_ok=True)
     headless = bool(args.headless)
-    batch = args.batch_id or f"{BATCH_PREFIX}_{now_hcm().strftime('%Y%m%d_%H%M')}"
-    out_path = os.path.join(args.output_dir, f"{batch}.csv")
-
-    stats = {"discovered": 0, "accept": 0, "reject": 0}
+    stats = {"discovered": 0, "accept": 0, "reject": 0, "uncertain": 0}
     seen_videos = set()
+    done = set()
+    if args.resume:
+        out_path = args.resume
+        with open(out_path, encoding="utf-8-sig", newline="") as existing:
+            for row in csv.DictReader(existing):
+                seen_videos.add(row["video_id"])
+        stats["discovered"] = len(seen_videos)
+        progress_path = (out_path[:-4] if out_path.endswith(".csv") else out_path) + ".progress"
+        if os.path.exists(progress_path):
+            with open(progress_path, encoding="utf-8") as progress:
+                done = {line.strip() for line in progress if line.strip()}
+        print(f"[RESUME] {out_path}: {len(seen_videos)} videos already written, {len(done)} searches done.")
+    else:
+        os.makedirs(args.output_dir, exist_ok=True)
+        batch = args.batch_id or f"{BATCH_PREFIX}_{now_hcm().strftime('%Y%m%d_%H%M')}"
+        out_path = os.path.join(args.output_dir, f"{batch}.csv")
+        progress_path = os.path.join(args.output_dir, f"{batch}.progress")
     stop_reason = "completed"
+    print(f"{len(sources)} searches ({len(done)} already done).")
 
     with launch_context(headless=headless, user_data_dir=args.user_data_dir) as (page, _unused_collector), \
-         open(out_path, "w", newline="", encoding="utf-8") as f:
+         open(out_path, "a" if args.resume else "w", newline="", encoding="utf-8") as f, \
+         open(progress_path, "a", encoding="utf-8") as progress:
         writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
-        writer.writeheader()
+        if not args.resume:
+            writer.writeheader()
         collector = DiscoveryCollector()
         collector.attach(page)
 
-        for index, source in enumerate(sources):
+        searched = 0
+        for source in sources:
+            if source["label"] in done:
+                continue
             if stats["discovered"] >= args.max_candidates:
                 print(f"[STOP] --max-candidates {args.max_candidates} reached.")
                 break
-            if index > 0:
+            if searched > 0:
                 print(f"\nWait {DELAY_BETWEEN_SOURCES}s before next source...")
                 time.sleep(DELAY_BETWEEN_SOURCES)
+            searched += 1
 
             print(f"\n=== Source: {source['label']} ({source['kind']}: {source['query']!r}) ===")
             remaining = args.max_candidates - stats["discovered"]
             effective_max = min(args.max_per_keyword, remaining)
             try:
                 candidates = discover_source(page, collector, source, args.since, args.until, effective_max,
-                                             rounds=args.rounds, interactive=not headless)
+                                             rounds=args.rounds, interactive=not headless,
+                                             stale_rounds=args.stale_rounds)
             except (BlockedError, SessionExpiredError) as exc:
                 print(f"[STOP] {type(exc).__name__}: {exc}")
                 print(f"[STOP] Candidates written before stop: {stats['discovered']}")
@@ -404,13 +461,18 @@ def main(argv=None):
                     "keep": keep_prefill(verdict),
                 })
             f.flush()
+            progress.write(source["label"] + "\n")
+            progress.flush()
             print(f"  {new_this_source} new candidates (accept/reject mix in CSV)")
 
     print("\n=== Discovery summary ===")
     print(f"candidates discovered: {stats['discovered']}")
-    print(f"accept / reject: {stats.get('accept', 0)} / {stats.get('reject', 0)}")
+    print(f"accept / reject / uncertain: {stats.get('accept', 0)} / {stats.get('reject', 0)} / "
+          f"{stats.get('uncertain', 0)}")
     print(f"stop reason: {stop_reason}")
     print(f"Output: {out_path}")
+    if stop_reason != "completed":
+        print(f"Resume with: --resume {out_path} (plus the same options)")
 
 
 if __name__ == "__main__":

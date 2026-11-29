@@ -11,6 +11,7 @@ post-detail page before trusting this for an unattended run.
 """
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -31,9 +32,11 @@ from crawlers.common.records import (  # noqa: E402
 from crawlers.topics import is_on_topic_threads, matched_groups  # noqa: E402
 from crawlers.threads.threads_session import (  # noqa: E402
     BlockedError,
+    CAPTCHA_MAX_RETRIES,
     SessionExpiredError,
     check_block_markers,
     launch_context,
+    solve_captcha_interactively,
 )
 
 OUTPUT_DIR = "data/outputs/threads"
@@ -424,6 +427,27 @@ def _records_from_pool(
     return records
 
 
+def crawl_post_with_captcha_pause(page, post_url, interactive, max_retries=None, **crawl_kwargs):
+    """crawl_post(), but in interactive (headful) mode a CAPTCHA or soft block
+    pauses for a human, then the post is re-crawled from scratch. Nothing is
+    written for a post until crawl_post returns, so a retry never duplicates
+    records. Re-raises BlockedError when not interactive, when the CAPTCHA
+    could not be solved, or after ``max_retries`` solved-then-blocked-again
+    cycles on the same post."""
+    max_retries = CAPTCHA_MAX_RETRIES if max_retries is None else max_retries
+    retries = 0
+    while True:
+        try:
+            return crawl_post(page, post_url, **crawl_kwargs)
+        except BlockedError:
+            if not interactive or retries >= max_retries:
+                raise
+            if not solve_captcha_interactively(page):
+                raise
+            retries += 1
+            print(f"[CAPTCHA] Retrying this post from the start (retry {retries}/{max_retries}).")
+
+
 def crawl_post(page, post_url, *, max_rounds, stale_rounds, batch_id_value, handle_salt,
                 source=None, max_reply_depth=DEFAULTS["max_reply_depth"], gate=is_on_topic_threads):
     """max_reply_depth=1 only collects direct replies to the post (old
@@ -441,11 +465,10 @@ def crawl_post(page, post_url, *, max_rounds, stale_rounds, batch_id_value, hand
     meta = extract_post_meta(page)
     hashtags = extract_hashtags(meta["post_text"])
 
-    # Gate already ran at discovery time -- this is a defensive re-check
-    # only, not a second gate.
-    topic_verdict, topic_rule = gate(meta["post_text"], hashtags, source=source)
-    if topic_verdict not in ("accept", "uncertain"):  # uncertain = a human kept it
-        return [], f"topic_reject:{topic_rule}"
+    # No second gate: topic filtering happens at discovery (gate + human review of
+    # uncertain rows). The post text scraped here can differ from the discovery text,
+    # so re-gating on it could wrongly drop kept posts. The rule only labels records.
+    _, topic_rule = gate(meta["post_text"], hashtags, source=source)
 
     pool_dict, stop_reason = build_pool(page, max_rounds, stale_rounds)
     pool = list(pool_dict.values())
@@ -499,6 +522,38 @@ def _positive_int(value):
 BATCH_PREFIX = "threads_electric_bus"
 
 
+def progress_path_for(out_path):
+    """``<batch>.progress`` beside ``<batch>.jsonl``: one finished post URL per line."""
+    root, ext = os.path.splitext(out_path)
+    return (root if ext == ".jsonl" else out_path) + ".progress"
+
+
+def load_resume_state(out_path):
+    """(done canonical URLs, record ids already written) for ``--resume``.
+
+    A post counts as done once it is listed in the .progress file. Posts with
+    records in the JSONL count too, so a file from before .progress existed
+    still resumes. Errored or blocked posts are never listed, so they retry.
+    """
+    done, written_ids = set(), set()
+    progress_path = progress_path_for(out_path)
+    if os.path.exists(progress_path):
+        with open(progress_path, encoding="utf-8") as handle:
+            done.update(canonical_post_url(line.strip()) for line in handle if line.strip())
+    if os.path.exists(out_path):
+        with open(out_path, encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue  # a line cut off by a hard kill
+                if record.get("id"):
+                    written_ids.add(record["id"])
+                if record.get("source_url"):
+                    done.add(canonical_post_url(record["source_url"]))
+    return done, written_ids
+
+
 def build_arg_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url-file", required=True,
@@ -519,7 +574,11 @@ def build_arg_parser():
     parser.add_argument("--delay-max", type=_positive_int, default=DEFAULTS["delay_max"])
     parser.add_argument("--headful", dest="headless", action="store_false", default=None)
     parser.add_argument("--headless", dest="headless", action="store_true")
-    parser.add_argument("--max-posts", type=_positive_int, default=DEFAULTS["max_posts"])
+    parser.add_argument("--max-posts", type=_positive_int, default=DEFAULTS["max_posts"],
+                        help="Posts to crawl this run (counted after --resume skips finished ones).")
+    parser.add_argument("--resume", metavar="JSONL",
+                        help="Continue an interrupted crawl: append to this JSONL and skip the "
+                             "posts its .progress file (or its records) show as finished.")
     parser.add_argument("--output-dir", default=OUTPUT_DIR)
     parser.add_argument("--batch-id")
     parser.add_argument("--user-data-dir")
@@ -534,21 +593,40 @@ def main(argv=None):
 
     handle_salt = require_env_salt("THREADS_HANDLE_SALT")
 
-    urls = read_url_file(args.url_file)[: args.max_posts]
+    urls = read_url_file(args.url_file)
+    written_ids = set()
+    if args.resume:
+        out_path = args.resume
+        batch = os.path.splitext(os.path.basename(out_path))[0]
+        done, written_ids = load_resume_state(out_path)
+        before = len(urls)
+        urls = [url for url in urls if canonical_post_url(url) not in done]
+        print(f"[RESUME] {out_path}: {before - len(urls)} of {before} posts already done, "
+              f"{len(written_ids)} records already written.")
+    else:
+        batch = args.batch_id or batch_id(BATCH_PREFIX, now_hcm())
+        out_path = os.path.join(args.output_dir, f"{batch}.jsonl")
+    urls = urls[: args.max_posts]
     if not urls:
         print("[STOP] no URLs to crawl.")
         return
 
     gate = is_on_topic_threads
     headless = bool(args.headless)
-    batch = args.batch_id or batch_id(BATCH_PREFIX, now_hcm())
-    out_path = os.path.join(args.output_dir, f"{batch}.jsonl")
+    progress_path = progress_path_for(out_path)
 
     stats = {"attempted": 0, "succeeded": 0, "skipped_no_replies": 0, "skipped_off_topic": 0, "skipped_error": 0}
     stop_reason_summary = "completed"
 
     with launch_context(headless=headless, user_data_dir=args.user_data_dir) as (page, _context), \
-         JsonlWriter(out_path) as writer:
+         JsonlWriter(out_path) as writer, \
+         open(progress_path, "a", encoding="utf-8") as progress:
+        writer.written_ids.update(written_ids)
+
+        def mark_done(post_url):
+            progress.write(post_url + "\n")
+            progress.flush()
+
         for index, url in enumerate(urls):
             if index > 0:
                 delay = random.uniform(args.delay_min, args.delay_max)
@@ -558,8 +636,9 @@ def main(argv=None):
             print(f"\n=== [{index + 1}/{len(urls)}] {url} ===")
             stats["attempted"] += 1
             try:
-                records, stop_reason = crawl_post(
+                records, stop_reason = crawl_post_with_captcha_pause(
                     page, url,
+                    interactive=not headless,
                     max_rounds=args.max_rounds,
                     stale_rounds=args.stale_rounds,
                     batch_id_value=batch,
@@ -570,7 +649,7 @@ def main(argv=None):
             except (BlockedError, SessionExpiredError) as exc:
                 print(f"[STOP] {type(exc).__name__}: {exc}")
                 print(f"[STOP] Posts completed before stop: {stats['succeeded']}/{len(urls)}")
-                print(f"[STOP] Resume hint: re-run with the same --url-file, skipping the first {index} URLs.")
+                print(f"[STOP] Resume with: --url-file {args.url_file} --resume {out_path}")
                 stop_reason_summary = type(exc).__name__
                 break
             except Exception as exc:
@@ -585,9 +664,11 @@ def main(argv=None):
                 else:
                     print(f"  no replies (stop_reason={stop_reason})")
                     stats["skipped_no_replies"] += 1
+                mark_done(url)
                 continue
 
             written = sum(1 for r in records if writer.write(r))
+            mark_done(url)
             stats["succeeded"] += 1
             print(f"  wrote {written} records (stop_reason={stop_reason})")
 
@@ -595,9 +676,12 @@ def main(argv=None):
         print(f"posts attempted / succeeded / skipped_no_replies / skipped_off_topic / skipped_error: "
               f"{stats['attempted']} / {stats['succeeded']} / {stats['skipped_no_replies']} / "
               f"{stats['skipped_off_topic']} / {stats['skipped_error']}")
-        print(f"replies written: {writer.count}")
+        print(f"replies written this run: {writer.count - len(written_ids)} "
+              f"(file total: {writer.count})")
         print(f"stop reason: {stop_reason_summary}")
         print(f"Output: {out_path}")
+        if stop_reason_summary != "completed" or stats["skipped_error"]:
+            print(f"Resume with: --url-file {args.url_file} --resume {out_path}")
 
 
 if __name__ == "__main__":
