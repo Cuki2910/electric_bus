@@ -17,12 +17,16 @@ treated as outside the window (conservative default -- can't confirm the
 date criterion, so it doesn't get auto-kept) -- overridable by hand in the
 CSV like any other row.
 
-**Important limitation**: none of the three outlets' search engines accept
-a date-range query parameter, so running this script twice with different
---since/--until values returns the SAME candidate set both times -- only
-the in_date_window/keep labeling differs. Getting more results from a
-specific historical window means raising --max-per-keyword (searching
-deeper into each keyword's results), not re-running with different dates.
+Search depth and date window differ per outlet:
+- VnExpress: the search takes fromdate/todate, so --since/--until narrow the
+  search itself, and results are paged (&page=N) up to --max-per-keyword.
+- Thanh Nien: results come from the same endpoint as the page's "Xem them"
+  button, newest first, 20 per page. It has no date parameter, so
+  --since/--until are applied to each card's publish time and paging stops
+  once a page is entirely older than --since.
+- VietnamNet: discovery reads RSS feeds (search is not reachable by plain
+  HTTP), which hold only recent articles and cannot be date-filtered, so
+  --since/--until only label rows there.
 See README.md for the full design and workflow.
 """
 
@@ -136,7 +140,8 @@ def main(argv=None):
             for keyword in keywords:
                 print(f"\n=== {outlet['publisher_name']}: {keyword!r} ===")
                 try:
-                    urls = adapter.discover_urls(outlet, keyword, args.max_per_keyword)
+                    urls = adapter.discover_urls(outlet, keyword, args.max_per_keyword,
+                                                 since=args.since, until=args.until)
                 except (urllib.error.URLError, OSError) as exc:
                     print(f"  [SEARCH ERROR] {exc!r}")
                     continue

@@ -5,6 +5,7 @@ by like count descending by default.
 
 import json
 import re
+import time
 import urllib.parse
 
 from crawlers.news.news_common import NewsAPIError, fetch_json, fetch_text
@@ -23,16 +24,49 @@ _BR_PATTERN = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _DATE_PUBLISHED_PATTERN = re.compile(r'"datePublished"\s*:\s*"([^"]*)"')
 
 
-def discover_urls(outlet, keyword, max_results):
-    url = outlet["search_url_template"].format(query=urllib.parse.quote(keyword))
-    html = fetch_text(url)
-    candidates = re.findall(r'href="(https://vnexpress\.net/[a-z0-9-]+\.html)"', html)
+# VnExpress minifies its HTML, so attribute values are often unquoted
+# (href=https://...), confirmed live 2026-12-02. Accept both forms.
+_SEARCH_LINK_PATTERN = re.compile(r'href=["\']?(https://vnexpress\.net/[a-z0-9-]+\.html)')
+_SEARCH_PARAMS = "media_type=all&latest=&cate_code=&search_f=title,tag_list&date_format=all"
+MAX_SEARCH_PAGES = 10  # a keyword's results ran out after ~3 pages in testing
+_PAGE_DELAY_SECONDS = 0.5
+
+
+def _date_params(since, until):
+    """(fromdate, todate) epoch seconds for the search URL; (0, 0) = no filter.
+
+    Confirmed live 2026-12-02: the search takes epoch seconds (ISO strings
+    return nothing), and ``todate=0`` together with a real ``fromdate`` also
+    returns nothing -- so an open-ended window sends "now" as todate.
+    """
+    if since is None and until is None:
+        return 0, 0
+    fromdate = int(since.timestamp()) if since is not None else 0
+    todate = int(until.timestamp()) if until is not None else int(time.time())
+    return fromdate, todate
+
+
+def discover_urls(outlet, keyword, max_results, since=None, until=None,
+                  max_pages=MAX_SEARCH_PAGES):
+    """Article URLs for ``keyword``, walking ``&page=N`` until a page adds
+    nothing new, ``max_results`` is reached or ``max_pages`` is hit.
+    ``since``/``until`` (aware datetimes) narrow the search on VnExpress's side."""
+    base = outlet["search_url_template"].format(query=urllib.parse.quote(keyword))
+    fromdate, todate = _date_params(since, until)
     pattern = outlet["article_url_pattern"]
     seen = []
-    for href in candidates:
-        if pattern.match(href) and href not in seen:
-            seen.append(href)
-        if len(seen) >= max_results:
+    for page in range(1, max_pages + 1):
+        if page > 1:
+            time.sleep(_PAGE_DELAY_SECONDS)
+        html = fetch_text(f"{base}&{_SEARCH_PARAMS}&fromdate={fromdate}&todate={todate}&page={page}")
+        added = 0
+        for href in _SEARCH_LINK_PATTERN.findall(html):
+            if pattern.match(href) and href not in seen:
+                seen.append(href)
+                added += 1
+                if len(seen) >= max_results:
+                    return seen
+        if not added:
             break
     return seen
 

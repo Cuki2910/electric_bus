@@ -88,7 +88,7 @@ _HEADERS = {
 }
 
 DEFAULTS = {
-    "max_per_keyword": 10,
+    "max_per_keyword": 50,  # per outlet; the adapters page through results to reach it
     "max_comments_per_article": 500,
     "comment_page_size": 24,
     "max_replies_per_comment": 500,

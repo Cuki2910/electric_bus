@@ -26,6 +26,7 @@ any fetch_replies() call is made for that same article.
 
 import html as html_lib
 import re
+import time
 import urllib.parse
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -71,18 +72,72 @@ _REPLY_LIKE_CMID_PATTERN = re.compile(r'class="item-ls like like-action" data-cm
 _HCM_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 
 
-def discover_urls(outlet, keyword, max_results):
-    url = outlet["search_url_template"].format(query=urllib.parse.quote(keyword))
-    html = fetch_text(url)
+# The search page's "Xem them" button loads this endpoint (confirmed live
+# 2026-12-02): HTML cards, 20 per page, newest first, one request per page,
+# no auth. Page 1 works too, so it replaces the one-shot search page. It has
+# no date parameter (``time=`` is ignored), but each card carries its
+# publish time, so the window is applied here and paging stops once a whole
+# page is older than ``since``.
+#
+# Articles from before ~2023 use a 10-digit id (/slug-1851429794.htm) that the
+# outlet's article_url_pattern does not accept: in 4 live tests their comment
+# API returned nothing although 2023+ articles return comments. Paging
+# therefore also stops at the first page with no supported-format article.
+_TIMELINE_URL = ("https://thanhnien.vn/timelinesearch/{query}/{page}.htm"
+                 "?author=0&time=0&zone=0&type=1&sort=0")
+_CARD_SPLIT = '<div class="box-category-item"'
+_CARD_TIME_PATTERN = re.compile(r'class="box-time" title="([^"]*)"')
+MAX_SEARCH_PAGES = 100
+_PAGE_DELAY_SECONDS = 0.5
+
+
+def _card_time(card_html):
+    """Publish time of one result card (naive local time in the page), or None."""
+    match = _CARD_TIME_PATTERN.search(card_html)
+    if not match:
+        return None
+    try:
+        return datetime.fromisoformat(match.group(1)).replace(tzinfo=_HCM_TZ)
+    except ValueError:
+        return None
+
+
+def discover_urls(outlet, keyword, max_results, since=None, until=None,
+                  max_pages=MAX_SEARCH_PAGES):
+    """Article URLs for ``keyword`` published inside ``[since, until]`` (aware
+    datetimes, either optional). Only in-window cards count towards ``max_results``."""
     pattern = outlet["article_url_pattern"]
+    quoted = urllib.parse.quote(keyword)
     seen = []
-    for href in _ARTICLE_LINK_PATTERN.findall(html):
-        full_url = "https://thanhnien.vn" + href
-        if not pattern.match(full_url) or full_url in seen:
-            continue
-        seen.append(full_url)
-        if len(seen) >= max_results:
+    for page in range(1, max_pages + 1):
+        if page > 1:
+            time.sleep(_PAGE_DELAY_SECONDS)
+        html = fetch_text(_TIMELINE_URL.format(query=quoted, page=page))
+        cards = html.split(_CARD_SPLIT)[1:]
+        if not cards:
             break
+        all_older = since is not None
+        supported = 0
+        for card in cards:
+            posted = _card_time(card)
+            if posted is None or since is None or posted >= since:
+                all_older = False
+            link = _ARTICLE_LINK_PATTERN.search(card)
+            if link:
+                supported += 1
+            if posted is not None and ((since is not None and posted < since)
+                                       or (until is not None and posted > until)):
+                continue
+            if not link:
+                continue
+            full_url = "https://thanhnien.vn" + link.group(1)
+            if not pattern.match(full_url) or full_url in seen:
+                continue
+            seen.append(full_url)
+            if len(seen) >= max_results:
+                return seen
+        if all_older or not supported:
+            break  # newest-first, so everything after this page is older still
     return seen
 
 

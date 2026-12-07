@@ -99,7 +99,9 @@ def _get_rss_items(outlet):
     return items
 
 
-def discover_urls(outlet, keyword, max_results):
+def discover_urls(outlet, keyword, max_results, since=None, until=None):
+    """``since``/``until`` are accepted for a uniform adapter interface but not
+    used: RSS can't be date-filtered, so discover_news.py labels the rows instead."""
     items = _get_rss_items(outlet)
     pattern = outlet["article_url_pattern"]
     keyword_lower = keyword.lower()
